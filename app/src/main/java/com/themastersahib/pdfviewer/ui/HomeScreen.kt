@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,12 +32,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +107,18 @@ fun HomeScreen(
     var homeTab by remember { mutableIntStateOf(0) }
     var searchFilter by remember { mutableStateOf("") }
     var showSearchField by remember { mutableStateOf(false) }
+    val homeSearchFocusRequester = remember { FocusRequester() }
+    val homeKeyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(showSearchField) {
+        if (showSearchField) {
+            kotlinx.coroutines.delay(100)
+            runCatching { homeSearchFocusRequester.requestFocus() }
+            homeKeyboardController?.show()
+        } else {
+            homeKeyboardController?.hide()
+        }
+    }
 
     // Sub-screens inside Files tab
     var filesSubScreen by remember { mutableStateOf<String?>(null) }
@@ -338,16 +356,23 @@ fun HomeScreen(
                     placeholder = { Text("Search PDFs, recent files, bookmarks...") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (searchFilter.isNotEmpty()) {
-                            IconButton(onClick = { searchFilter = "" }) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                        IconButton(onClick = {
+                            if (searchFilter.isNotEmpty()) {
+                                searchFilter = ""
+                            } else {
+                                showSearchField = false
                             }
+                        }) {
+                            Icon(Icons.Filled.Clear, contentDescription = "Clear or Close")
                         }
                     },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { homeKeyboardController?.hide() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .focusRequester(homeSearchFocusRequester)
                 )
             }
 

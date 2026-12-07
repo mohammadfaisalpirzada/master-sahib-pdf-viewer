@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -43,6 +45,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -55,7 +59,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -69,6 +75,8 @@ import com.themastersahib.pdfviewer.PdfRendererHelper
 import com.themastersahib.pdfviewer.core.*
 import com.themastersahib.pdfviewer.data.SettingsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -165,6 +173,11 @@ fun ReaderScreen(
     var matchRectsByPage by remember { mutableStateOf<Map<Int, List<NormalizedRect>>>(emptyMap()) }
     var matchIdx by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(false) }
+    var searchStatusText by remember { mutableStateOf<String?>(null) }
+    var usedOcrForMatches by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     var busyWorking by remember { mutableStateOf(false) }
     var thumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var pdfView by remember { mutableStateOf<PDFView?>(null) }
@@ -224,19 +237,61 @@ fun ReaderScreen(
     }
 
     fun doSearch() {
-        if (query.isBlank()) return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            Toast.makeText(context, "Please type text to search", Toast.LENGTH_SHORT).show()
+            return
+        }
+        keyboardController?.hide()
+        searchJob?.cancel()
         searching = true
-        scope.launch {
+        searchStatusText = "Searching PDF..."
+        usedOcrForMatches = false
+        searchJob = scope.launch {
             val found = withContext(Dispatchers.IO) {
-                runCatching { PdfTextSearch.search(context, uri, query, pdfPassword ?: "") }.getOrDefault(emptyList())
+                runCatching {
+                    PdfTextSearch.searchHybrid(
+                        context = context,
+                        uri = uri,
+                        query = trimmed,
+                        password = pdfPassword ?: "",
+                        onProgress = { cur, total, ocr ->
+                            val label = if (ocr) {
+                                "Reading scanned page $cur/$total (OCR)..."
+                            } else {
+                                "Searching page $cur/$total..."
+                            }
+                            searchStatusText = label
+                        }
+                    )
+                }.getOrDefault(emptyList())
             }
             searching = false
             matches = found.map { it.pageIndex }
             matchRectsByPage = found.associate { it.pageIndex to it.rects }
+            usedOcrForMatches = found.any { it.fromOcr }
             matchIdx = 0
             pdfView?.invalidate()
-            if (matches.isEmpty()) Toast.makeText(context, "No matches", Toast.LENGTH_SHORT).show()
-            else jump(matches.first())
+            if (matches.isEmpty()) {
+                searchStatusText = "No matches found for \"$trimmed\""
+                Toast.makeText(context, "No matches found", Toast.LENGTH_SHORT).show()
+            } else {
+                searchStatusText = null
+                jump(matches.first())
+            }
+        }
+    }
+
+    LaunchedEffect(showSearch) {
+        if (showSearch) {
+            delay(100)
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        } else {
+            searchJob?.cancel()
+            searching = false
+            searchStatusText = null
+            keyboardController?.hide()
         }
     }
 
@@ -331,7 +386,11 @@ fun ReaderScreen(
 
     Scaffold(
         topBar = {
-            Column(Modifier.background(Color(0xFF1A1B22))) {
+            Column(
+                Modifier
+                    .background(Color(0xFF1A1B22))
+                    .statusBarsPadding()
+            ) {
                 // Row 1: Top Header matching Image 3 (<, [pageCount], Home pill, Search, More)
                 Row(
                     Modifier
@@ -392,15 +451,168 @@ fun ReaderScreen(
                     IconButton(onClick = {
                         showSearch = !showSearch
                         if (!showSearch) {
+                            searchJob?.cancel()
+                            searching = false
+                            searchStatusText = null
                             matchRectsByPage = emptyMap()
                             matches = emptyList()
                             pdfView?.invalidate()
                         }
                     }) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color(0xFFD0D4E0))
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = "Search",
+                            tint = if (showSearch) Color(0xFFA855F7) else Color(0xFFD0D4E0)
+                        )
                     }
                     IconButton(onClick = { showMoreSheet = true }) {
                         Icon(Icons.Filled.MoreHoriz, contentDescription = "More Options", tint = Color(0xFFD0D4E0))
+                    }
+                }
+
+                // Dedicated High-Contrast PDF Search Bar (supports both Text & Image/Scanned PDFs)
+                if (showSearch) {
+                    Surface(
+                        color = Color(0xFF252834),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    placeholder = {
+                                        Text(
+                                            "Type text to search PDF...",
+                                            color = Color(0xFF9CA3AF),
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { doSearch() }),
+                                    trailingIcon = {
+                                        if (query.isNotEmpty()) {
+                                            IconButton(onClick = {
+                                                query = ""
+                                                matches = emptyList()
+                                                matchRectsByPage = emptyMap()
+                                                searchStatusText = null
+                                                pdfView?.invalidate()
+                                            }) {
+                                                Icon(
+                                                    Icons.Filled.Clear,
+                                                    contentDescription = "Clear",
+                                                    tint = Color(0xFFD0D4E0)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        cursorColor = Color(0xFFA855F7),
+                                        focusedBorderColor = Color(0xFFA855F7),
+                                        unfocusedBorderColor = Color(0xFF52566B),
+                                        focusedContainerColor = Color(0xFF1A1B22),
+                                        unfocusedContainerColor = Color(0xFF1A1B22)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(searchFocusRequester)
+                                )
+                                FilledIconButton(
+                                    onClick = { doSearch() },
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = Color(0xFFA855F7),
+                                        contentColor = Color.Black
+                                    )
+                                ) {
+                                    Icon(Icons.Filled.Search, contentDescription = "Run Search")
+                                }
+                                IconButton(onClick = {
+                                    showSearch = false
+                                    searchJob?.cancel()
+                                    searching = false
+                                    searchStatusText = null
+                                    matchRectsByPage = emptyMap()
+                                    matches = emptyList()
+                                    pdfView?.invalidate()
+                                }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Close Search", tint = Color(0xFFD0D4E0))
+                                }
+                            }
+
+                            if (searching) {
+                                Spacer(Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xFFA855F7),
+                                    trackColor = Color(0xFF3A3D4D)
+                                )
+                            }
+
+                            if (searchStatusText != null || matches.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = searchStatusText ?: buildString {
+                                            append("Match ${matchIdx + 1} of ${matches.size} (Page ${matches[matchIdx] + 1})")
+                                            if (usedOcrForMatches) append(" · OCR")
+                                        },
+                                        color = if (matches.isNotEmpty()) Color(0xFFD8B4FE) else Color(0xFFD0D4E0),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (matches.isNotEmpty()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = {
+                                                    matchIdx = (matchIdx - 1 + matches.size) % matches.size
+                                                    jump(matches[matchIdx])
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.KeyboardArrowUp,
+                                                    contentDescription = "Previous Match",
+                                                    tint = Color.White
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    matchIdx = (matchIdx + 1) % matches.size
+                                                    jump(matches[matchIdx])
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.KeyboardArrowDown,
+                                                    contentDescription = "Next Match",
+                                                    tint = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -568,31 +780,6 @@ fun ReaderScreen(
 
             if (busyWorking) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            if (showSearch) {
-                Row(
-                    Modifier.fillMaxWidth().padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = query, onValueChange = { query = it },
-                        placeholder = { Text("Search text…") },
-                        singleLine = true, modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { doSearch() }) { Icon(Icons.Filled.Search, "Go") }
-                    if (matches.isNotEmpty()) {
-                        Text("${matchIdx + 1}/${matches.size}")
-                        IconButton(onClick = {
-                            matchIdx = (matchIdx - 1 + matches.size) % matches.size; jump(matches[matchIdx])
-                        }) { Icon(Icons.Filled.KeyboardArrowUp, "Prev") }
-                        IconButton(onClick = {
-                            matchIdx = (matchIdx + 1) % matches.size; jump(matches[matchIdx])
-                        }) { Icon(Icons.Filled.KeyboardArrowDown, "Next") }
-                    }
-                }
-                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {

@@ -3,12 +3,16 @@ package com.themastersahib.pdfviewer
 import android.graphics.Color
 import com.themastersahib.pdfviewer.core.CnicLayout
 import com.themastersahib.pdfviewer.core.ImageFilters
+import com.themastersahib.pdfviewer.core.NormalizedRect
+import com.themastersahib.pdfviewer.core.OcrPageResult
+import com.themastersahib.pdfviewer.core.OcrWordBox
 import com.themastersahib.pdfviewer.core.PaperSize
 import com.themastersahib.pdfviewer.core.PdfTextSearch
 import com.themastersahib.pdfviewer.core.PointXY
 import com.themastersahib.pdfviewer.core.StrokePath
 import com.themastersahib.pdfviewer.core.mmToPx
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,6 +59,30 @@ class CoreUnitTest {
     fun pdfTextSearchHandlesEmptyNeedlesGracefully() {
         val rects = PdfTextSearch.findMatchRects("Photostat Master", emptyList(), "")
         assertTrue(rects.isEmpty())
+    }
+
+    @Test
+    fun ocrWordSearchFindsMultiWordMatchesWithBoundingBoxes() {
+        val page = OcrPageResult(
+            fullText = "Government School Sindh Karachi",
+            words = listOf(
+                OcrWordBox("Government", NormalizedRect(0.1f, 0.1f, 0.3f, 0.15f)),
+                OcrWordBox("School", NormalizedRect(0.32f, 0.1f, 0.48f, 0.15f)),
+                OcrWordBox("Sindh", NormalizedRect(0.50f, 0.1f, 0.65f, 0.15f)),
+                OcrWordBox("Karachi", NormalizedRect(0.67f, 0.1f, 0.85f, 0.15f))
+            )
+        )
+        val rects = PdfTextSearch.findOcrMatchRects(page, "school sindh")
+        assertEquals(2, rects.size)
+        assertEquals(0.32f, rects[0].left, 0.001f)
+        assertEquals(0.50f, rects[1].left, 0.001f)
+    }
+
+    @Test
+    fun whitespaceNormalizationAndUrduDetectionWork() {
+        assertEquals("Master Sahib PDF", PdfTextSearch.normalizeWhitespace("  Master\u00A0\n  Sahib\tPDF  "))
+        assertTrue(PdfTextSearch.containsUrduOrArabic("پاکستان"))
+        assertFalse(PdfTextSearch.containsUrduOrArabic("Pakistan 2026"))
     }
 
     @Test
