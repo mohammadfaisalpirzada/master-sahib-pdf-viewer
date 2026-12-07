@@ -2,11 +2,13 @@ package com.themastersahib.pdfviewer
 
 import android.graphics.Color
 import com.themastersahib.pdfviewer.core.CnicLayout
+import com.themastersahib.pdfviewer.core.EditableTextBlock
 import com.themastersahib.pdfviewer.core.ImageFilters
 import com.themastersahib.pdfviewer.core.NormalizedRect
 import com.themastersahib.pdfviewer.core.OcrPageResult
 import com.themastersahib.pdfviewer.core.OcrWordBox
 import com.themastersahib.pdfviewer.core.PaperSize
+import com.themastersahib.pdfviewer.core.PdfTextEditor
 import com.themastersahib.pdfviewer.core.PdfTextSearch
 import com.themastersahib.pdfviewer.core.PointXY
 import com.themastersahib.pdfviewer.core.StrokePath
@@ -83,6 +85,23 @@ class CoreUnitTest {
         assertEquals("Master Sahib PDF", PdfTextSearch.normalizeWhitespace("  Master\u00A0\n  Sahib\tPDF  "))
         assertTrue(PdfTextSearch.containsUrduOrArabic("پاکستان"))
         assertFalse(PdfTextSearch.containsUrduOrArabic("Pakistan 2026"))
+    }
+
+    @Test
+    fun pdfTextEditorMergesSpansAndHitsTappedBlock() {
+        val spans = listOf(
+            EditableTextBlock(1, "Master", NormalizedRect(0.10f, 0.20f, 0.22f, 0.24f), 12f),
+            EditableTextBlock(2, "Sahib", NormalizedRect(0.23f, 0.20f, 0.34f, 0.24f), 12f),
+            EditableTextBlock(3, "Karachi", NormalizedRect(0.10f, 0.40f, 0.25f, 0.44f), 14f)
+        )
+        val merged = PdfTextEditor.mergeAdjacentSpans(spans)
+        assertEquals(2, merged.size)
+        assertEquals("Master Sahib", merged[0].originalText)
+
+        val hit = PdfTextEditor.findBlockAtPoint(merged, 0.20f, 0.22f)
+        assertEquals("Master Sahib", hit?.originalText)
+        assertTrue(PdfTextEditor.isWinAnsiAscii("Hello World 123"))
+        assertFalse(PdfTextEditor.isWinAnsiAscii("ماسٹر صاحب"))
     }
 
     @Test
