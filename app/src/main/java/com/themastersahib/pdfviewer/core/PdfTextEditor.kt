@@ -39,7 +39,9 @@ data class PdfTextEditAction(
     val normY: Float,                  // placement top Y (0f..1f)
     val fontSizePt: Float = 12f,
     val colorRgb: Int = 0x000000,      // 0xRRGGBB
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val isBold: Boolean = false,
+    val whiteBackground: Boolean = false
 )
 
 /**
@@ -279,17 +281,30 @@ object PdfTextEditor {
                             val fs = edit.fontSizePt.coerceIn(7f, 48f)
 
                             if (isWinAnsiAscii(edit.newText)) {
+                                val pdfFont = if (edit.isBold) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA
                                 val lines = edit.newText.split('\n')
                                 val startX = (edit.normX * box.width).coerceIn(6f, (box.width - 20f).coerceAtLeast(6f))
                                 var baselineY = (box.height - edit.normY * box.height - fs * 0.85f)
                                     .coerceIn(10f, (box.height - 10f).coerceAtLeast(10f))
+
+                                if (edit.whiteBackground && edit.originalRect == null) {
+                                    val maxLineW = lines.maxOfOrNull { ln ->
+                                        runCatching { pdfFont.getStringWidth(ln.replace("\r", "")) / 1000f * fs }
+                                            .getOrDefault(ln.length * fs * 0.55f)
+                                    }?.coerceAtLeast(16f) ?: 16f
+                                    val totalH = fs * 1.25f * lines.size + 4f
+                                    val bgY = (box.height - edit.normY * box.height - totalH).coerceAtLeast(0f)
+                                    cs.setNonStrokingColor(1f, 1f, 1f)
+                                    cs.addRect((startX - 3f).coerceAtLeast(0f), bgY, maxLineW + 6f, totalH)
+                                    cs.fill()
+                                }
 
                                 cs.setNonStrokingColor(r, g, b)
                                 for (line in lines) {
                                     val cleanLine = line.replace("\r", "")
                                     if (cleanLine.isNotEmpty()) {
                                         cs.beginText()
-                                        cs.setFont(PDType1Font.HELVETICA, fs)
+                                        cs.setFont(pdfFont, fs)
                                         cs.newLineAtOffset(startX, baselineY)
                                         cs.showText(cleanLine)
                                         cs.endText()
@@ -302,7 +317,7 @@ object PdfTextEditor {
                                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     color = (0xFF shl 24) or (edit.colorRgb and 0xFFFFFF)
                                     textSize = fs * scale
-                                    typeface = Typeface.DEFAULT
+                                    typeface = if (edit.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                                 }
                                 val lines = edit.newText.split('\n')
                                 val fm = paint.fontMetrics
@@ -313,6 +328,9 @@ object PdfTextEditor {
 
                                 val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                                 val canvas = Canvas(bmp)
+                                if (edit.whiteBackground && edit.originalRect == null) {
+                                    canvas.drawColor(android.graphics.Color.WHITE)
+                                }
                                 var cy = -fm.ascent + 4f
                                 for (line in lines) {
                                     canvas.drawText(line, 4f, cy, paint)

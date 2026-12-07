@@ -174,6 +174,9 @@ fun ReaderScreen(
     var textEditorInput by remember { mutableStateOf("") }
     var textEditorFontSize by remember { mutableFloatStateOf(13f) }
     var textEditorColorRgb by remember { mutableIntStateOf(0x000000) }
+    var textEditorBold by remember { mutableStateOf(false) }
+    var textEditorWhiteBg by remember { mutableStateOf(false) }
+    var draggingTextEditId by remember { mutableStateOf<Int?>(null) }
 
     var ocrResultText by remember { mutableStateOf<String?>(null) }
     var reflowText by remember { mutableStateOf("") }
@@ -392,25 +395,28 @@ fun ReaderScreen(
         }
     }
 
-    // Load selectable text blocks & crisp page render whenever Edit Text mode is active
+    // Load selectable text blocks & crisp page render whenever Edit Text or Add Text mode is active
     LaunchedEffect(activeInlineTool, page, uri) {
-        if (activeInlineTool == InlineEditTool.EDIT_TEXT) {
+        if (activeInlineTool == InlineEditTool.EDIT_TEXT || activeInlineTool == InlineEditTool.TEXT) {
             loadingEditText = true
+            val isEditMode = activeInlineTool == InlineEditTool.EDIT_TEXT
             val (bmp, blocks) = withContext(Dispatchers.IO) {
                 val rendered = runCatching {
                     PdfRendererHelper(context.contentResolver, uri).use { r ->
                         if (page in 0 until r.pageCount) r.renderPage(page, targetWidthPx = 1400) else null
                     }
                 }.getOrNull()
-                val extracted = runCatching {
-                    PdfTextEditor.extractEditableBlocks(context, uri, page, pdfPassword ?: "")
-                }.getOrDefault(emptyList())
+                val extracted = if (isEditMode) {
+                    runCatching {
+                        PdfTextEditor.extractEditableBlocks(context, uri, page, pdfPassword ?: "")
+                    }.getOrDefault(emptyList())
+                } else emptyList()
                 rendered to extracted
             }
             editModePageBitmap = bmp
             pageTextBlocks = blocks
             loadingEditText = false
-            if (blocks.isEmpty()) {
+            if (isEditMode && blocks.isEmpty()) {
                 Toast.makeText(
                     context,
                     "No selectable text layer on this page. Tap anywhere to add new text.",
@@ -787,15 +793,18 @@ fun ReaderScreen(
                             activeInlineTool = if (activeInlineTool == InlineEditTool.ERASER) InlineEditTool.NONE else InlineEditTool.ERASER
                         }
 
-                        // 7. Text Stamp ('T')
+                        // 7. Add New Text ('T') — Interactive tap-to-place & drag-to-move
                         EditBarIcon(
                             icon = Icons.Filled.Title,
                             selected = activeInlineTool == InlineEditTool.TEXT,
-                            tint = Color(0xFFB8BCC8),
-                            label = "Text"
+                            tint = Color(0xFF22C55E),
+                            label = "Add Text"
                         ) {
-                            inlineTextValue = ""
-                            showInlineTextDialog = true
+                            activeInlineTool = if (activeInlineTool == InlineEditTool.TEXT) {
+                                InlineEditTool.NONE
+                            } else {
+                                InlineEditTool.TEXT
+                            }
                         }
 
                         // 8. Shapes (Circle / Box)
@@ -907,8 +916,9 @@ fun ReaderScreen(
                     }
                 }
 
-                // Interactive Tap-to-Edit Text Mode (Change, Delete, or Add New Text on Text-Based PDFs)
-                if (activeInlineTool == InlineEditTool.EDIT_TEXT) {
+                // Interactive Tap-to-Edit & Add-New-Text Mode (Change, Delete, Add & Drag New Text)
+                if (activeInlineTool == InlineEditTool.EDIT_TEXT || activeInlineTool == InlineEditTool.TEXT) {
+                    val isAddOnlyMode = activeInlineTool == InlineEditTool.TEXT
                     Column(
                         Modifier
                             .fillMaxSize()
@@ -924,8 +934,11 @@ fun ReaderScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = if (loadingEditText) "Loading text..."
-                                    else "Tap any text to edit/delete · Tap empty area for new",
+                                    text = when {
+                                        loadingEditText -> "Loading page..."
+                                        isAddOnlyMode -> "Tap anywhere to place new text · Drag text to move"
+                                        else -> "Tap text to edit/delete · Tap empty to add · Drag to move"
+                                    },
                                     color = Color(0xFFD0D4E0),
                                     fontSize = 11.sp,
                                     maxLines = 2,
@@ -962,6 +975,8 @@ fun ReaderScreen(
                                         textEditorInput = ""
                                         textEditorFontSize = 14f
                                         textEditorColorRgb = 0x000000
+                                        textEditorBold = false
+                                        textEditorWhiteBg = false
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                     modifier = Modifier.height(28.dp)
@@ -976,7 +991,7 @@ fun ReaderScreen(
                         if (loadingEditText) {
                             LinearProgressIndicator(
                                 Modifier.fillMaxWidth(),
-                                color = Color(0xFF00D2FF)
+                                color = if (isAddOnlyMode) Color(0xFF22C55E) else Color(0xFF00D2FF)
                             )
                         }
 
@@ -998,7 +1013,7 @@ fun ReaderScreen(
                                         .aspectRatio(aspect)
                                         .fillMaxSize()
                                         .background(Color.White)
-                                        .pointerInput(pageTextBlocks, pendingTextEdits.size, page) {
+                                        .pointerInput(pageTextBlocks, pendingTextEdits.size, page, isAddOnlyMode) {
                                             detectTapGestures { pos ->
                                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                                 val h = size.height.toFloat().coerceAtLeast(1f)
@@ -1008,8 +1023,8 @@ fun ReaderScreen(
                                                 // 1. Check if user tapped a newly added text item
                                                 val hitAdded = pendingTextEdits.lastOrNull { e ->
                                                     e.pageIndex == page && e.originalRect == null &&
-                                                        nx in (e.normX - 0.03f)..(e.normX + 0.35f) &&
-                                                        ny in (e.normY - 0.02f)..(e.normY + 0.06f)
+                                                        nx in (e.normX - 0.03f)..(e.normX + 0.40f) &&
+                                                        ny in (e.normY - 0.02f)..(e.normY + 0.08f)
                                                 }
                                                 if (hitAdded != null) {
                                                     selectedTextBlock = null
@@ -1018,11 +1033,16 @@ fun ReaderScreen(
                                                     textEditorInput = hitAdded.newText
                                                     textEditorFontSize = hitAdded.fontSizePt
                                                     textEditorColorRgb = hitAdded.colorRgb
+                                                    textEditorBold = hitAdded.isBold
+                                                    textEditorWhiteBg = hitAdded.whiteBackground
                                                     return@detectTapGestures
                                                 }
 
-                                                // 2. Check if user tapped an existing text block on the page
-                                                val hitBlock = PdfTextEditor.findBlockAtPoint(pageTextBlocks, nx, ny)
+                                                // 2. In Edit Text mode, check if user tapped an existing text block
+                                                val hitBlock = if (!isAddOnlyMode) {
+                                                    PdfTextEditor.findBlockAtPoint(pageTextBlocks, nx, ny)
+                                                } else null
+
                                                 if (hitBlock != null) {
                                                     val existingEdit = pendingTextEdits.lastOrNull {
                                                         it.pageIndex == page && it.originalRect == hitBlock.rect
@@ -1035,16 +1055,52 @@ fun ReaderScreen(
                                                     } else hitBlock.originalText
                                                     textEditorFontSize = existingEdit?.fontSizePt ?: hitBlock.fontSizePt
                                                     textEditorColorRgb = existingEdit?.colorRgb ?: 0x000000
+                                                    textEditorBold = existingEdit?.isBold ?: false
+                                                    textEditorWhiteBg = false
                                                 } else {
-                                                    // 3. Tapped empty space -> Add New Text at tapped point
+                                                    // 3. Tapped empty space (or anywhere in Add Text mode) -> Add New Text
                                                     selectedTextBlock = null
                                                     selectedAddedTextEdit = null
                                                     newTextTapPoint = Offset(nx, ny)
                                                     textEditorInput = ""
-                                                    textEditorFontSize = 13f
+                                                    textEditorFontSize = 14f
                                                     textEditorColorRgb = 0x000000
+                                                    textEditorBold = false
+                                                    textEditorWhiteBg = false
                                                 }
                                             }
+                                        }
+                                        .pointerInput(page) {
+                                            detectDragGestures(
+                                                onDragStart = { pos ->
+                                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                                    val nx = (pos.x / w).coerceIn(0f, 1f)
+                                                    val ny = (pos.y / h).coerceIn(0f, 1f)
+                                                    val hit = pendingTextEdits.lastOrNull { e ->
+                                                        e.pageIndex == page && e.originalRect == null &&
+                                                            nx in (e.normX - 0.04f)..(e.normX + 0.42f) &&
+                                                            ny in (e.normY - 0.03f)..(e.normY + 0.09f)
+                                                    }
+                                                    draggingTextEditId = hit?.id
+                                                },
+                                                onDragEnd = { draggingTextEditId = null },
+                                                onDragCancel = { draggingTextEditId = null },
+                                                onDrag = { change, dragAmount ->
+                                                    val dragId = draggingTextEditId ?: return@detectDragGestures
+                                                    val idx = pendingTextEdits.indexOfFirst { it.id == dragId }
+                                                    if (idx >= 0) {
+                                                        change.consume()
+                                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                                        val h = size.height.toFloat().coerceAtLeast(1f)
+                                                        val cur = pendingTextEdits[idx]
+                                                        pendingTextEdits[idx] = cur.copy(
+                                                            normX = (cur.normX + dragAmount.x / w).coerceIn(0.01f, 0.92f),
+                                                            normY = (cur.normY + dragAmount.y / h).coerceIn(0.01f, 0.94f)
+                                                        )
+                                                    }
+                                                }
+                                            )
                                         }
                                 ) {
                                     Image(
@@ -1058,20 +1114,22 @@ fun ReaderScreen(
                                         val cw = size.width
                                         val ch = size.height
 
-                                        // Subtle cyan outlines around all clickable text blocks
-                                        for (block in pageTextBlocks) {
-                                            val r = block.rect
-                                            drawRect(
-                                                color = Color(0xFF00D2FF).copy(alpha = 0.08f),
-                                                topLeft = Offset(r.left * cw, r.top * ch),
-                                                size = Size((r.right - r.left) * cw, (r.bottom - r.top) * ch)
-                                            )
-                                            drawRect(
-                                                color = Color(0xFF00A8E8).copy(alpha = 0.45f),
-                                                topLeft = Offset(r.left * cw, r.top * ch),
-                                                size = Size((r.right - r.left) * cw, (r.bottom - r.top) * ch),
-                                                style = DrawStroke(width = 1.5f)
-                                            )
+                                        // Subtle cyan outlines around clickable text blocks (Edit Text mode)
+                                        if (!isAddOnlyMode) {
+                                            for (block in pageTextBlocks) {
+                                                val r = block.rect
+                                                drawRect(
+                                                    color = Color(0xFF00D2FF).copy(alpha = 0.08f),
+                                                    topLeft = Offset(r.left * cw, r.top * ch),
+                                                    size = Size((r.right - r.left) * cw, (r.bottom - r.top) * ch)
+                                                )
+                                                drawRect(
+                                                    color = Color(0xFF00A8E8).copy(alpha = 0.45f),
+                                                    topLeft = Offset(r.left * cw, r.top * ch),
+                                                    size = Size((r.right - r.left) * cw, (r.bottom - r.top) * ch),
+                                                    style = DrawStroke(width = 1.5f)
+                                                )
+                                            }
                                         }
 
                                         // Live preview of pending edits (white mask + new text / deleted indicator)
@@ -1093,23 +1151,37 @@ fun ReaderScreen(
                                             }
                                             if (!edit.isDeleted && edit.newText.isNotBlank()) {
                                                 previewPaint.color = (0xFF shl 24) or (edit.colorRgb and 0xFFFFFF)
-                                                // Approximate PDF pt to canvas px (A4 width ~595pt)
+                                                previewPaint.typeface = if (edit.isBold) {
+                                                    android.graphics.Typeface.DEFAULT_BOLD
+                                                } else {
+                                                    android.graphics.Typeface.DEFAULT
+                                                }
                                                 val pxSize = (edit.fontSizePt * (cw / 595f)).coerceIn(10f, 96f)
                                                 previewPaint.textSize = pxSize
                                                 val lines = edit.newText.split('\n')
                                                 val drawX = edit.normX * cw
+                                                val maxLineW = lines.maxOfOrNull { previewPaint.measureText(it) } ?: 40f
+                                                val totalBoxH = pxSize * 1.25f * lines.size + 4f
+
+                                                if (orig == null && edit.whiteBackground) {
+                                                    drawRect(
+                                                        color = Color.White,
+                                                        topLeft = Offset(drawX - 3f, edit.normY * ch - 2f),
+                                                        size = Size(maxLineW + 8f, totalBoxH)
+                                                    )
+                                                }
+
                                                 var drawY = edit.normY * ch + pxSize * 0.9f
                                                 for (ln in lines) {
                                                     drawContext.canvas.nativeCanvas.drawText(ln, drawX, drawY, previewPaint)
                                                     drawY += pxSize * 1.25f
                                                 }
                                                 if (orig == null) {
-                                                    val maxLineW = lines.maxOfOrNull { previewPaint.measureText(it) } ?: 40f
                                                     drawRect(
-                                                        color = Color(0xFF22C55E),
+                                                        color = if (draggingTextEditId == edit.id) Color(0xFF00D2FF) else Color(0xFF22C55E),
                                                         topLeft = Offset(drawX - 3f, edit.normY * ch - 2f),
-                                                        size = Size(maxLineW + 8f, pxSize * 1.25f * lines.size + 4f),
-                                                        style = DrawStroke(width = 2f)
+                                                        size = Size(maxLineW + 8f, totalBoxH),
+                                                        style = DrawStroke(width = if (draggingTextEditId == edit.id) 3f else 2f)
                                                     )
                                                 }
                                             }
@@ -2246,7 +2318,8 @@ fun ReaderScreen(
             0x000000 to "Black",
             0x1E3A8A to "Blue",
             0xC62828 to "Red",
-            0x1B5E20 to "Green"
+            0x1B5E20 to "Green",
+            0x6A1B9A to "Purple"
         )
 
         AlertDialog(
@@ -2337,6 +2410,26 @@ fun ReaderScreen(
                         }
                     }
 
+                    // Style toggles: Bold & White Box Background
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Bold Text", fontSize = 13.sp)
+                        Switch(checked = textEditorBold, onCheckedChange = { textEditorBold = it })
+                    }
+                    if (!isExistingBlock) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("White Background Box", fontSize = 13.sp)
+                            Switch(checked = textEditorWhiteBg, onCheckedChange = { textEditorWhiteBg = it })
+                        }
+                    }
+
                     // Delete / Restore action row for existing or added text
                     if (editingBlock != null || editingAdded != null) {
                         Row(
@@ -2405,7 +2498,9 @@ fun ReaderScreen(
                                     normY = editingBlock.rect.top,
                                     fontSizePt = textEditorFontSize,
                                     colorRgb = textEditorColorRgb,
-                                    isDeleted = txt.isEmpty()
+                                    isDeleted = txt.isEmpty(),
+                                    isBold = textEditorBold,
+                                    whiteBackground = false
                                 )
                             )
                         } else if (editingAdded != null) {
@@ -2415,7 +2510,9 @@ fun ReaderScreen(
                                     editingAdded.copy(
                                         newText = txt,
                                         fontSizePt = textEditorFontSize,
-                                        colorRgb = textEditorColorRgb
+                                        colorRgb = textEditorColorRgb,
+                                        isBold = textEditorBold,
+                                        whiteBackground = textEditorWhiteBg
                                     )
                                 )
                             }
@@ -2430,7 +2527,9 @@ fun ReaderScreen(
                                     normY = tapPoint.y,
                                     fontSizePt = textEditorFontSize,
                                     colorRgb = textEditorColorRgb,
-                                    isDeleted = false
+                                    isDeleted = false,
+                                    isBold = textEditorBold,
+                                    whiteBackground = textEditorWhiteBg
                                 )
                             )
                         }
