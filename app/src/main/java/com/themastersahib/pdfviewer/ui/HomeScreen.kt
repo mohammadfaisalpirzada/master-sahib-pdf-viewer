@@ -8,8 +8,10 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -105,6 +108,7 @@ fun HomeScreen(
     // Bottom navigation: 0 = Home, 1 = Files, 2 = Template, 3 = Discover
     var bottomNavIndex by remember { mutableIntStateOf(0) }
     var homeTab by remember { mutableIntStateOf(0) }
+    var historyFullScreen by remember { mutableStateOf(false) }
     var searchFilter by remember { mutableStateOf("") }
     var showSearchField by remember { mutableStateOf(false) }
     val homeSearchFocusRequester = remember { FocusRequester() }
@@ -237,13 +241,29 @@ fun HomeScreen(
         }
     }
 
+    BackHandler(enabled = (bottomNavIndex == 0 && historyFullScreen) || (bottomNavIndex == 1 && filesSubScreen != null)) {
+        if (bottomNavIndex == 0 && historyFullScreen) {
+            historyFullScreen = false
+        } else if (bottomNavIndex == 1 && filesSubScreen != null) {
+            filesSubScreen = null
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
                         when (bottomNavIndex) {
-                            0 -> "Photostat Master"
+                            0 -> if (historyFullScreen) {
+                                when (homeTab) {
+                                    0 -> "Recent History"
+                                    1 -> "Created PDFs"
+                                    else -> "Bookmarks"
+                                }
+                            } else {
+                                "Photostat Master"
+                            }
                             1 -> when (filesSubScreen) {
                                 "PHONE" -> "On This Phone"
                                 "CLOUD" -> "Cloud Documents"
@@ -257,9 +277,13 @@ fun HomeScreen(
                     )
                 },
                 navigationIcon = {
-                    if (bottomNavIndex == 1 && filesSubScreen != null) {
+                    if (bottomNavIndex == 0 && historyFullScreen) {
+                        IconButton(onClick = { historyFullScreen = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Home")
+                        }
+                    } else if (bottomNavIndex == 1 && filesSubScreen != null) {
                         IconButton(onClick = { filesSubScreen = null }) {
-                            Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
                 },
@@ -298,13 +322,13 @@ fun HomeScreen(
                         icon = Icons.Filled.Home,
                         label = "Home",
                         selected = bottomNavIndex == 0,
-                        onClick = { bottomNavIndex = 0 }
+                        onClick = { bottomNavIndex = 0; historyFullScreen = false }
                     )
                     BottomNavTab(
                         icon = Icons.Filled.Folder,
                         label = "Files",
                         selected = bottomNavIndex == 1,
-                        onClick = { bottomNavIndex = 1; filesSubScreen = null }
+                        onClick = { bottomNavIndex = 1; filesSubScreen = null; historyFullScreen = false }
                     )
                     // Center purple '+' button
                     Box(
@@ -427,29 +451,31 @@ fun HomeScreen(
                         )
                     }
 
-                    // Android Phone Home Screen Style Icon Grid (4 columns x 3 rows)
-                    Surface(
-                        tonalElevation = 1.dp,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Column(Modifier.padding(vertical = 12.dp, horizontal = 6.dp)) {
-                            launcherTools.chunked(4).forEachIndexed { rowIdx, rowItems ->
-                                if (rowIdx > 0) Spacer(Modifier.height(12.dp))
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    rowItems.forEach { item ->
-                                        AndroidLauncherAppIcon(
-                                            title = item.title,
-                                            icon = item.icon,
-                                            color = item.color,
-                                            onClick = item.onClick,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                    // Android Phone Home Screen Style Icon Grid (collapses when Recent/Created/Bookmarks is expanded full screen)
+                    AnimatedVisibility(visible = !historyFullScreen) {
+                        Surface(
+                            tonalElevation = 1.dp,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Column(Modifier.padding(vertical = 12.dp, horizontal = 6.dp)) {
+                                launcherTools.chunked(4).forEachIndexed { rowIdx, rowItems ->
+                                    if (rowIdx > 0) Spacer(Modifier.height(12.dp))
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        rowItems.forEach { item ->
+                                            AndroidLauncherAppIcon(
+                                                title = item.title,
+                                                icon = item.icon,
+                                                color = item.color,
+                                                onClick = item.onClick,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -459,17 +485,26 @@ fun HomeScreen(
                     TabRow(selectedTabIndex = homeTab) {
                         Tab(
                             selected = homeTab == 0,
-                            onClick = { homeTab = 0 },
+                            onClick = {
+                                homeTab = 0
+                                historyFullScreen = true
+                            },
                             text = { Text("Recent (${filteredRecents.size})") }
                         )
                         Tab(
                             selected = homeTab == 1,
-                            onClick = { homeTab = 1 },
+                            onClick = {
+                                homeTab = 1
+                                historyFullScreen = true
+                            },
                             text = { Text("Created (${filteredCreated.size})") }
                         )
                         Tab(
                             selected = homeTab == 2,
-                            onClick = { homeTab = 2 },
+                            onClick = {
+                                homeTab = 2
+                                historyFullScreen = true
+                            },
                             text = { Text("Bookmarks (${filteredBookmarks.size})") }
                         )
                     }
